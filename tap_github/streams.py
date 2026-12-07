@@ -2,7 +2,7 @@ from datetime import datetime
 import singer
 from singer import (metrics, bookmarks, metadata)
 
-from tap_github.client import UnprocessableError
+from tap_github.client import GithubException, UnprocessableError
 
 LOGGER = singer.get_logger()
 DATE_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
@@ -162,7 +162,7 @@ class Stream:
                 stream = child_object.tap_stream_id,
                 single_page = child_object.single_page
             ):
-                records = response.json()
+                records = child_object.extract_records(response.json())
                 extraction_time = singer.utils.now()
 
                 if isinstance(records, list):
@@ -210,6 +210,14 @@ class Stream:
                             child_object.get_child_records(client, catalog, nested_child, child_id, repo_path, state, start_date,
                                                            bookmark_dttm, stream_to_sync, selected_stream_ids, grand_parent_id,
                                                            records)
+
+    # pylint: disable=no-self-use
+    def extract_records(self, response_json):
+        """
+        Return the record, or the list of records, that a child stream's response holds.
+        Override it when the records are nested inside the response.
+        """
+        return response_json
 
     # pylint: disable=unnecessary-pass
     def add_fields_at_1st_level(self, record, parent_record = None):
@@ -637,12 +645,46 @@ class Commits(IncrementalStream):
     key_properties = ["sha"]
     path = "commits"
     filter_param = True
+    children = ['commit_files']
 
     def add_fields_at_1st_level(self, record, parent_record = None):
         """
         Add fields in the record explicitly at the 1st level of JSON.
         """
         record['updated_at'] = record['commit']['committer']['date']
+
+class CommitFiles(IncrementalStream):
+    '''
+    The files each commit changed against its first parent, one record per file.
+    https://docs.github.com/en/rest/commits/commits#get-a-commit
+
+    The list of commits does not include their files, so this makes at least one request per commit.
+    GitHub returns at most 3,000 files for a commit.
+    '''
+    tap_stream_id = "commit_files"
+    replication_method = "INCREMENTAL"
+    replication_keys = "updated_at"
+    key_properties = ["commit_sha", "filename"]
+    path = "commits/{}"
+    use_repository = True
+    id_keys = ['sha']
+    parent = 'commits'
+
+    def extract_records(self, response_json):
+        """
+        Return the files of the commit. A commit that changed nothing has an empty list, so a response
+        without the list is not a commit: the client returns an empty object for a 404.
+        """
+        if 'files' not in response_json:
+            raise GithubException("The response for a commit has no list of files: {}".format(response_json))
+        return response_json['files']
+
+    def add_fields_at_1st_level(self, record, parent_record = None):
+        """
+        Add fields in the record explicitly at the 1st level of JSON.
+        """
+        record['commit_sha'] = parent_record['sha']
+        record['updated_at'] = parent_record['updated_at']
 
 class Comments(IncrementalOrderedStream):
     '''
@@ -894,6 +936,7 @@ class RepoForkedCompares(FullTableStream):
 # Dictionary of the stream classes
 STREAMS = {
     "commits": Commits,
+    "commit_files": CommitFiles,
     "comments": Comments,
     "issues": Issues,
     "assignees": Assignees,

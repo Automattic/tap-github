@@ -10,6 +10,7 @@ This tap:
   - [Assignees](https://docs.github.com/en/rest/reference/issues#list-assigneess)
   - [Collaborators](https://docs.github.com/en/rest/reference/repos#list-repository-collaborators)
   - [Commits](https://docs.github.com/en/rest/reference/repos#list-commits)
+  - [Commit Files](https://docs.github.com/en/rest/commits/commits#get-a-commit)
   - [Commit Comments](https://docs.github.com/en/rest/reference/repos#list-commit-comments-for-a-repository)
   - [Events](https://docs.github.com/en/rest/reference/issues#events)
   - [Issues](https://docs.github.com/en/rest/reference/issues#list-repository-issues)
@@ -95,6 +96,17 @@ therefore reflects the whole account, including requests made by other tools wit
   Singer logs at `INFO` by default; point `LOGGING_CONF_FILE` at a copy of singer-python's
   `logging.conf` with `level=DEBUG` to see them. Since the values are account-wide, a jump in
   `X-RateLimit-Used` between two consecutive tap requests is another consumer of the account.
+
+### Commit files
+
+`commit_files` has one record per file that a commit changed against its first parent. The list of
+commits does not include files, so the stream makes one request per commit, and one more for every
+`max_per_page` files after the first page. GitHub returns at most 3,000 files for a commit.
+
+- The first sync makes a request for every commit since `start_date`. For a repository with a long
+  history, sync `commit_files` on its own, with its own state and a recent `start_date`.
+- A renamed file is one record, with the old path in `previous_filename`.
+- A commit that changed no files has no records.
 
 4. Run the tap in discovery mode to get properties.json file
 
