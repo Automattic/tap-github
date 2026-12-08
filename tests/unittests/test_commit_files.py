@@ -122,6 +122,14 @@ class TestCommitFiles(unittest.TestCase):
         self.assertEqual([record["commit_sha"] for record in self.records(mock_write_record, "commit_files")], ["c2"])
         self.assertEqual(state["bookmarks"][REPO]["commit_files"], {"since": "2024-12-06T00:00:00Z"})
 
+    def test_key_includes_the_repository(self, mock_pages, mock_write_record):
+        """Two repositories can hold the same commit and path, so the repository is part of the key."""
+        _, field_metadata = get_schemas()
+        mdata = singer.metadata.to_map(field_metadata["commit_files"])
+
+        self.assertEqual(singer.metadata.get(mdata, (), "table-key-properties"),
+                         ["_sdc_repository", "commit_sha", "filename"])
+
     def test_missing_commit_fails(self, mock_pages, mock_write_record):
         """The client turns a 404 into an empty object, which must not pass for a commit without changes."""
         with self.assertRaises(GithubException):

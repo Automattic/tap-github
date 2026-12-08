@@ -664,7 +664,7 @@ class CommitFiles(IncrementalStream):
     tap_stream_id = "commit_files"
     replication_method = "INCREMENTAL"
     replication_keys = "updated_at"
-    key_properties = ["commit_sha", "filename"]
+    key_properties = ["_sdc_repository", "commit_sha", "filename"]
     path = "commits/{}"
     use_repository = True
     id_keys = ['sha']
