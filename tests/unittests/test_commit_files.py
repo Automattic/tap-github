@@ -106,15 +106,21 @@ class TestCommitFiles(unittest.TestCase):
         self.assertEqual(self.requested, [COMMITS_URL + "?since=" + START_DATE])
         self.assertEqual(len(self.records(mock_write_record, "commits")), 1)
 
-    def test_commit_without_changes(self, mock_pages, mock_write_record):
-        """A commit that changed no files has no records, and the bookmark still moves past it."""
+    def test_empty_commit(self, mock_pages, mock_write_record):
+        """
+        An empty commit (`git commit --allow-empty`) has no records and does not fail, the commits
+        after it are still synced, and the bookmark moves past it.
+        """
         state = self.sync(mock_pages, {
-            COMMITS_URL + "?since=" + START_DATE: [[commit("c1", "2024-12-05T00:00:00Z")]],
-            COMMITS_URL + "/c1": [{"sha": "c1", "files": []}],
+            COMMITS_URL + "?since=" + START_DATE: [[commit("c1", "2024-12-05T00:00:00Z"),
+                                                    commit("c2", "2024-12-06T00:00:00Z")]],
+            # What the API returns for an empty commit
+            COMMITS_URL + "/c1": [{"sha": "c1", "stats": {"total": 0, "additions": 0, "deletions": 0}, "files": []}],
+            COMMITS_URL + "/c2": [{"sha": "c2", "files": [changed_file("a.js")]}],
         }, ["commit_files"])
 
-        self.assertEqual(self.records(mock_write_record, "commit_files"), [])
-        self.assertEqual(state["bookmarks"][REPO]["commit_files"], {"since": "2024-12-05T00:00:00Z"})
+        self.assertEqual([record["commit_sha"] for record in self.records(mock_write_record, "commit_files")], ["c2"])
+        self.assertEqual(state["bookmarks"][REPO]["commit_files"], {"since": "2024-12-06T00:00:00Z"})
 
     def test_missing_commit_fails(self, mock_pages, mock_write_record):
         """The client turns a 404 into an empty object, which must not pass for a commit without changes."""

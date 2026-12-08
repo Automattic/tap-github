@@ -672,8 +672,9 @@ class CommitFiles(IncrementalStream):
 
     def extract_records(self, response_json):
         """
-        Return the files of the commit. A commit that changed nothing has an empty list, so a response
-        without the list is not a commit: the client returns an empty object for a 404.
+        Return the files of the commit. An empty commit (`git commit --allow-empty`) has an empty list
+        and so no records. Only a response without the list fails, because it is not a commit: the
+        client returns an empty object for a 404.
         """
         if 'files' not in response_json:
             raise GithubException("The response for a commit has no list of files: {}".format(response_json))
