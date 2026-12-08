@@ -130,6 +130,20 @@ class TestCommitFiles(unittest.TestCase):
         self.assertEqual(singer.metadata.get(mdata, (), "table-key-properties"),
                          ["_sdc_repository", "commit_sha", "filename"])
 
+    @mock.patch("tap_github.streams.LOGGER.warning")
+    def test_warns_when_a_commit_reaches_the_files_limit(self, mock_warning, mock_pages, mock_write_record):
+        """A commit with as many files as GitHub returns at most is logged once; a smaller one is not."""
+        full_page = [changed_file("f{}.js".format(i)) for i in range(100)]
+        self.sync(mock_pages, {
+            COMMITS_URL + "?since=" + START_DATE: [[commit("big", "2024-12-05T00:00:00Z"),
+                                                    commit("small", "2024-12-06T00:00:00Z")]],
+            COMMITS_URL + "/big": [{"sha": "big", "files": full_page}] * 30,
+            COMMITS_URL + "/small": [{"sha": "small", "files": full_page}] * 29,
+        }, ["commit_files"])
+
+        self.assertEqual(len(self.records(mock_write_record, "commit_files")), 5900)
+        self.assertEqual([call.args[1:] for call in mock_warning.mock_calls], [("big", 3000)])
+
     def test_missing_commit_fails(self, mock_pages, mock_write_record):
         """The client turns a 404 into an empty object, which must not pass for a commit without changes."""
         with self.assertRaises(GithubException):

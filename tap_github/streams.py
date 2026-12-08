@@ -659,7 +659,7 @@ class CommitFiles(IncrementalStream):
     https://docs.github.com/en/rest/commits/commits#get-a-commit
 
     The list of commits does not include their files, so this makes at least one request per commit.
-    GitHub returns at most 3,000 files for a commit.
+    GitHub returns at most 3,000 files for a commit, and a commit that reaches that limit is logged.
     '''
     tap_stream_id = "commit_files"
     replication_method = "INCREMENTAL"
@@ -669,6 +669,11 @@ class CommitFiles(IncrementalStream):
     use_repository = True
     id_keys = ['sha']
     parent = 'commits'
+    max_files = 3000
+
+    def __init__(self):
+        # A stream object is created for each commit, so this counts the files of one commit across its pages
+        self.file_count = 0
 
     def extract_records(self, response_json):
         """
@@ -678,7 +683,14 @@ class CommitFiles(IncrementalStream):
         """
         if 'files' not in response_json:
             raise GithubException("The response for a commit has no list of files: {}".format(response_json))
-        return response_json['files']
+        files = response_json['files']
+
+        reached_limit = self.file_count < self.max_files <= self.file_count + len(files)
+        self.file_count += len(files)
+        if reached_limit:
+            LOGGER.warning("Commit %s has %d files or more: GitHub returns no more than that, so its files may be incomplete.",
+                           response_json.get('sha'), self.max_files)
+        return files
 
     def add_fields_at_1st_level(self, record, parent_record = None):
         """
