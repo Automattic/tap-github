@@ -1,7 +1,7 @@
 import tap_github
 from tap_github.client import (
     GithubClient, rate_throttling, is_rate_limit_rejection, wait_for_rate_limit_reset,
-    GithubException, RateLimitExceeded, RateLimitSleepExceeded, AuthException, TooManyRequests,
+    GithubException, MissingRateLimitHeader, RateLimitExceeded, RateLimitSleepExceeded, AuthException, TooManyRequests,
     RATE_LIMIT_RESET_MARGIN_SECONDS, RATE_LIMIT_WINDOW_SECONDS, RATE_LIMIT_FALLBACK_WAIT_SECONDS,
 )
 import json
@@ -118,10 +118,11 @@ class TestRateThrottling(unittest.TestCase):
         """
         resp = make_response(headers={})
 
-        with self.assertRaises(GithubException) as e:
+        with self.assertRaises(MissingRateLimitHeader) as e:
             rate_throttling(resp, DEFAULT_SLEEP_SECONDS, DEFAULT_MIN_REMAIN_RATE_LIMIT)
 
-        self.assertEqual(str(e.exception), "The API call using the specified base url was unsuccessful. Please double-check the provided base URL.")
+        self.assertIn("The API call using the specified base url was unsuccessful. Please double-check the provided base URL.",
+                      str(e.exception))
 
     def test_rate_limit_header_not_found_custom_base_url(self, mocked_sleep):
         """
@@ -284,6 +285,23 @@ class TestRateLimitRejectionInClient(unittest.TestCase):
         # The retry itself adds no extra delay on top of that wait.
         self.assertEqual([c for c in mocked_sleep.mock_calls if c != mock.call(0)],
                          [mock.call(1200 + RATE_LIMIT_RESET_MARGIN_SECONDS + 1)])
+
+    def test_200_without_rate_limit_header_is_retried(self, mocked_request, mocked_sleep):
+        """github.com occasionally omits the header on a successful response: one bad response must not fail the sync."""
+        mocked_request.side_effect = [make_response(200, headers={"X-GitHub-Request-Id": "ABCD:1234"}), self._ok()]
+
+        resp = GithubClient(self.config).authed_get_single_page("", "")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(mocked_request.call_count, 2)
+
+    def test_200_without_rate_limit_header_fails_after_retries(self, mocked_request, mocked_sleep):
+        """A base URL that never sends the header (not a GitHub API) still fails the sync."""
+        mocked_request.return_value = make_response(200, headers={})
+
+        with self.assertRaises(MissingRateLimitHeader):
+            GithubClient(self.config).authed_get_single_page("", "")
+        self.assertEqual(mocked_request.call_count, 5)
 
     def test_rejection_beyond_max_sleep_seconds_fails_without_retry(self, mocked_request, mocked_sleep):
         mocked_request.return_value = self._rejected(403, {"X-RateLimit-Remaining": 0, "X-RateLimit-Reset": reset_in(1200)},
