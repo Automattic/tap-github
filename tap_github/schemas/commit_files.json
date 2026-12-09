@@ -1,0 +1,37 @@
+{
+  "type": ["null", "object"],
+  "properties": {
+    "_sdc_repository": {
+      "type": ["string"]
+    },
+    "commit_sha": {
+      "type": ["null", "string"]
+    },
+    "filename": {
+      "type": ["null", "string"]
+    },
+    "previous_filename": {
+      "type": ["null", "string"]
+    },
+    "status": {
+      "type": ["null", "string"]
+    },
+    "additions": {
+      "type": ["null", "integer"]
+    },
+    "deletions": {
+      "type": ["null", "integer"]
+    },
+    "changes": {
+      "type": ["null", "integer"]
+    },
+    "sha": {
+      "type": ["null", "string"]
+    },
+    "updated_at": {
+      "type": ["null", "string"],
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false
+}

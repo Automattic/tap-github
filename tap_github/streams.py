@@ -2,7 +2,7 @@ from datetime import datetime
 import singer
 from singer import (metrics, bookmarks, metadata)
 
-from tap_github.client import UnprocessableError
+from tap_github.client import GithubException, UnprocessableError
 
 LOGGER = singer.get_logger()
 DATE_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
@@ -162,7 +162,7 @@ class Stream:
                 stream = child_object.tap_stream_id,
                 single_page = child_object.single_page
             ):
-                records = response.json()
+                records = child_object.extract_records(response.json())
                 extraction_time = singer.utils.now()
 
                 if isinstance(records, list):
@@ -210,6 +210,14 @@ class Stream:
                             child_object.get_child_records(client, catalog, nested_child, child_id, repo_path, state, start_date,
                                                            bookmark_dttm, stream_to_sync, selected_stream_ids, grand_parent_id,
                                                            records)
+
+    # pylint: disable=no-self-use
+    def extract_records(self, response_json):
+        """
+        Return the record, or the list of records, that a child stream's response holds.
+        Override it when the records are nested inside the response.
+        """
+        return response_json
 
     # pylint: disable=unnecessary-pass
     def add_fields_at_1st_level(self, record, parent_record = None):
@@ -637,12 +645,59 @@ class Commits(IncrementalStream):
     key_properties = ["sha"]
     path = "commits"
     filter_param = True
+    children = ['commit_files']
 
     def add_fields_at_1st_level(self, record, parent_record = None):
         """
         Add fields in the record explicitly at the 1st level of JSON.
         """
         record['updated_at'] = record['commit']['committer']['date']
+
+class CommitFiles(IncrementalStream):
+    '''
+    The files each commit changed against its first parent, one record per file.
+    https://docs.github.com/en/rest/commits/commits#get-a-commit
+
+    The list of commits does not include their files, so this makes at least one request per commit.
+    GitHub returns at most 3,000 files for a commit, and a commit that reaches that limit is logged.
+    '''
+    tap_stream_id = "commit_files"
+    replication_method = "INCREMENTAL"
+    replication_keys = "updated_at"
+    key_properties = ["_sdc_repository", "commit_sha", "filename"]
+    path = "commits/{}"
+    use_repository = True
+    id_keys = ['sha']
+    parent = 'commits'
+    max_files = 3000
+
+    def __init__(self):
+        # A stream object is created for each commit, so this counts the files of one commit across its pages
+        self.file_count = 0
+
+    def extract_records(self, response_json):
+        """
+        Return the files of the commit. An empty commit (`git commit --allow-empty`) has an empty list
+        and so no records. Only a response without the list fails, because it is not a commit: the
+        client returns an empty object for a 404.
+        """
+        if 'files' not in response_json:
+            raise GithubException("The response for a commit has no list of files: {}".format(response_json))
+        files = response_json['files']
+
+        reached_limit = self.file_count < self.max_files <= self.file_count + len(files)
+        self.file_count += len(files)
+        if reached_limit:
+            LOGGER.warning("Commit %s has %d files or more: GitHub returns no more than that, so its files may be incomplete.",
+                           response_json.get('sha'), self.max_files)
+        return files
+
+    def add_fields_at_1st_level(self, record, parent_record = None):
+        """
+        Add fields in the record explicitly at the 1st level of JSON.
+        """
+        record['commit_sha'] = parent_record['sha']
+        record['updated_at'] = parent_record['updated_at']
 
 class Comments(IncrementalOrderedStream):
     '''
@@ -894,6 +949,7 @@ class RepoForkedCompares(FullTableStream):
 # Dictionary of the stream classes
 STREAMS = {
     "commits": Commits,
+    "commit_files": CommitFiles,
     "comments": Comments,
     "issues": Issues,
     "assignees": Assignees,
