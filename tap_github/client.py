@@ -76,6 +76,10 @@ class ConflictError(GithubException):
 class RateLimitExceeded(GithubException):
     pass
 
+# Thrown when a successful github.com response carries no `X-RateLimit-Remaining` header
+class MissingRateLimitHeader(GithubException):
+    pass
+
 # Thrown when we're expected to sleep for longer than the max_sleep_seconds limit
 class RateLimitSleepExceeded(GithubException):
     pass
@@ -296,10 +300,15 @@ def rate_throttling(response, max_sleep_seconds, min_remain_rate_limit, base_url
                         remaining, response.headers.get('X-RateLimit-Limit'), min_remain_rate_limit, seconds_to_sleep)
             time.sleep(seconds_to_sleep)
     elif base_url == DEFAULT_DOMAIN:
-        # On github.com a missing `X-RateLimit-Remaining` header means the base URL is not a
-        # valid GitHub domain. GitHub Enterprise (a custom base_url) can omit the header even on
-        # a successful response, so its absence there is not an error -- just skip throttling.
-        raise GithubException("The API call using the specified base url was unsuccessful. Please double-check the provided base URL.")
+        # On github.com a missing `X-RateLimit-Remaining` header normally means the base URL is
+        # not a valid GitHub domain, but github.com itself occasionally omits it on an otherwise
+        # successful response, so the caller retries before giving up. GitHub Enterprise (a
+        # custom base_url) can omit the header even on a successful response, so its absence
+        # there is not an error -- just skip throttling.
+        raise MissingRateLimitHeader(
+            "The API call using the specified base url was unsuccessful. Please double-check the provided base URL."
+            " (HTTP {} without the X-RateLimit-Remaining header, X-GitHub-Request-Id: {})".format(
+                response.status_code, response.headers.get('X-GitHub-Request-Id')))
 
 class GithubClient:
     """
@@ -342,7 +351,8 @@ class GithubClient:
     # pylint: disable=dangerous-default-value
     # During 'Timeout' error there is also possibility of 'ConnectionError',
     # hence added backoff for 'ConnectionError' too.
-    @backoff.on_exception(backoff.expo, (requests.Timeout, requests.ConnectionError, Server5xxError, TooManyRequests),
+    @backoff.on_exception(backoff.expo, (requests.Timeout, requests.ConnectionError, Server5xxError, TooManyRequests,
+                                         MissingRateLimitHeader),
                           max_tries=5, factor=2)
     @backoff.on_exception(backoff.expo, (BadCredentialsException, ), max_tries=3, factor=2)
     # The wait for a rate limit rejection is done in `wait_for_rate_limit_reset` (it needs the
