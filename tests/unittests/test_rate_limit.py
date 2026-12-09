@@ -1,7 +1,7 @@
 import tap_github
 from tap_github.client import (
     GithubClient, rate_throttling, is_rate_limit_rejection, wait_for_rate_limit_reset,
-    GithubException, RateLimitExceeded, RateLimitSleepExceeded, AuthException, TooManyRequests,
+    RateLimitExceeded, RateLimitSleepExceeded, AuthException, TooManyRequests,
     RATE_LIMIT_RESET_MARGIN_SECONDS, RATE_LIMIT_WINDOW_SECONDS, RATE_LIMIT_FALLBACK_WAIT_SECONDS,
 )
 import json
@@ -112,26 +112,31 @@ class TestRateThrottling(unittest.TestCase):
 
         mocked_sleep.assert_called_with(RATE_LIMIT_FALLBACK_WAIT_SECONDS)
 
-    def test_rate_limt_header_not_found(self, mocked_sleep):
+    @mock.patch("tap_github.client.LOGGER.warning")
+    def test_rate_limit_header_not_found(self, mocked_warning, mocked_sleep):
         """
-        Raise if `X-RateLimit-Remaining` is missing on github.com (invalid base URL).
+        Log and carry on when `X-RateLimit-Remaining` is missing on github.com, which sometimes
+        leaves it out of a successful response.
         """
         resp = make_response(headers={})
 
-        with self.assertRaises(GithubException) as e:
-            rate_throttling(resp, DEFAULT_SLEEP_SECONDS, DEFAULT_MIN_REMAIN_RATE_LIMIT)
+        rate_throttling(resp, DEFAULT_SLEEP_SECONDS, DEFAULT_MIN_REMAIN_RATE_LIMIT)
 
-        self.assertEqual(str(e.exception), "The API call using the specified base url was unsuccessful. Please double-check the provided base URL.")
+        self.assertFalse(mocked_sleep.called)
+        self.assertEqual(mocked_warning.call_count, 1)
 
-    def test_rate_limit_header_not_found_custom_base_url(self, mocked_sleep):
+    @mock.patch("tap_github.client.LOGGER.warning")
+    def test_rate_limit_header_not_found_custom_base_url(self, mocked_warning, mocked_sleep):
         """
-        Do not raise when `X-RateLimit-Remaining` is missing for a custom base URL:
-        GitHub Enterprise can omit the header even on a successful response.
+        Do not log when `X-RateLimit-Remaining` is missing for a custom base URL:
+        GitHub Enterprise can omit the header from every response.
         """
         resp = make_response(headers={})
 
         rate_throttling(resp, DEFAULT_SLEEP_SECONDS, DEFAULT_MIN_REMAIN_RATE_LIMIT, base_url="https://github.example.com/api/v3")
+
         self.assertFalse(mocked_sleep.called)
+        self.assertFalse(mocked_warning.called)
 
 
 class TestLogRateLimitHeaders(unittest.TestCase):
@@ -266,6 +271,25 @@ class TestRateLimitRejectionInClient(unittest.TestCase):
 
     def _ok(self):
         return make_response(200, headers={"X-RateLimit-Remaining": 4999, "X-RateLimit-Reset": reset_in(3000)})
+
+    def test_throttling_resumes_after_a_response_without_the_headers(self, mocked_request, mocked_sleep):
+        """
+        A response without the rate limit headers is returned without a retry, and the next
+        response that has them still applies the reserve.
+        """
+        mocked_request.side_effect = [
+            make_response(200, json_body={"sha": "abc"}),
+            make_response(200, headers={"X-RateLimit-Remaining": 1000, "X-RateLimit-Reset": reset_in(120)}),
+        ]
+        client = GithubClient({**self.config, "min_remain_rate_limit": 1000})
+
+        self.assertEqual(client.authed_get_single_page("", "").json(), {"sha": "abc"})
+        self.assertEqual(mocked_request.call_count, 1)
+        self.assertFalse(mocked_sleep.called)
+
+        client.authed_get_single_page("", "")
+        self.assertEqual(mocked_request.call_count, 2)
+        mocked_sleep.assert_called_once_with(120 + RATE_LIMIT_RESET_MARGIN_SECONDS + 1)
 
     def test_403_primary_limit_waits_for_reset_then_retries(self, mocked_request, mocked_sleep):
         reset = reset_in(1200)

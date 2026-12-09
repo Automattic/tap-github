@@ -296,10 +296,12 @@ def rate_throttling(response, max_sleep_seconds, min_remain_rate_limit, base_url
                         remaining, response.headers.get('X-RateLimit-Limit'), min_remain_rate_limit, seconds_to_sleep)
             time.sleep(seconds_to_sleep)
     elif base_url == DEFAULT_DOMAIN:
-        # On github.com a missing `X-RateLimit-Remaining` header means the base URL is not a
-        # valid GitHub domain. GitHub Enterprise (a custom base_url) can omit the header even on
-        # a successful response, so its absence there is not an error -- just skip throttling.
-        raise GithubException("The API call using the specified base url was unsuccessful. Please double-check the provided base URL.")
+        # github.com sometimes leaves the rate limit headers out of a successful response that is
+        # otherwise complete. There is nothing to throttle on, so use the response: the next one
+        # with the headers applies the reserve, and a rejected request is handled on its own.
+        # GitHub Enterprise (a custom base_url) can omit them from every response, so it is not logged.
+        LOGGER.warning("No X-RateLimit-Remaining header in a successful response (HTTP %s) for %s, not throttling after it.",
+                       response.status_code, response.url)
 
 class GithubClient:
     """
